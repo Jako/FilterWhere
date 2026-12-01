@@ -45,32 +45,30 @@ class FilterGetResourcesSortbySnippet extends Snippet
         switch ($this->getProperty('varName')) {
             case 'GET':
             default:
-                $sortby = $_GET[$this->getProperty('sortkey')];
-                $sortdir = $_GET[$this->getProperty('dirkey')];
+                $sortby = $_GET[$this->getProperty('sortkey')] ?? '';
+                $sortdir = $_GET[$this->getProperty('dirkey')] ?? '';
                 break;
             case 'POST':
-                $sortby = $_POST[$this->getProperty('sortkey')];
-                $sortdir = $_POST[$this->getProperty('dirkey')];
-                $this->values = $_POST;
+                $sortby = $_POST[$this->getProperty('sortkey')] ?? '';
+                $sortdir = $_POST[$this->getProperty('dirkey')] ?? '';
                 break;
             case 'REQUEST':
-                $sortby = $_REQUEST[$this->getProperty('sortkey')];
-                $sortdir = $_REQUEST[$this->getProperty('dirkey')];
+                $sortby = $_REQUEST[$this->getProperty('sortkey')] ?? '';
+                $sortdir = $_REQUEST[$this->getProperty('dirkey')] ?? '';
         }
 
-        // URL parameter
-        $sortby = preg_replace('/[^a-zA-Z0-9_.]/', '', $sortby);
+        // URL parameter, arrays in the request are ignored
+        $sortby = is_string($sortby) ? preg_replace('/[^a-zA-Z0-9_.]/', '', $sortby) : '';
+        $sortdir = is_string($sortdir) ? $sortdir : '';
         $this->modx->setPlaceholder($this->getProperty('sortkey') . '_value', $sortby);
         $sortdir = in_array(strtoupper($sortdir), ['ASC', 'DESC']) ? strtoupper($sortdir) : 'ASC';
         $this->modx->setPlaceholder($this->getProperty('dirkey') . '_value', $sortdir);
 
         $output = $this->getProperty('sortby');
-        if ($sortby && $sortdir) {
+        if ($sortby) {
             $output[$sortby] = $sortdir;
-            $output = str_replace(['{"', '"}'], ['{ "', '" }'], json_encode($output));
-        } else {
-            $output = '';
         }
+        $output = ($output) ? str_replace(['{"', '"}'], ['{ "', '" }'], json_encode($output)) : '';
 
         if ($toPlaceholder) {
             $this->modx->setPlaceholder($toPlaceholder, $output);

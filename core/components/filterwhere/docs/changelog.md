@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-01
+
+### Changed
+
+- The `GEOCODE` distance is measured in kilometers instead of miles
+- `DATERANGE` includes an end date without a time
+- The field junction is used in the `where` type
+- Require PHP 7.4 or higher
+
+### Fixed
+
+- Fix junctions, `DATE`, `DATERANGE` and `TIMERANGE` in the `where` and `having` type
+- Fix fatal errors with arrays in the request
+- Fix PHP warnings and error log entries
+- Don't use system settings as filter values
+- Fix a lowercase `varName`, the value 0 and the `distance` option
+- Use the default `sortby`, if the request has no sort field
+
 ## [1.1.7] - 2026-06-30
 
 ### Fixed

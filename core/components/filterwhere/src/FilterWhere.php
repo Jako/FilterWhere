@@ -39,7 +39,7 @@ class FilterWhere
      * The version
      * @var string $version
      */
-    public $version = '1.1.7';
+    public $version = '1.2.0';
 
     /**
      * The class options

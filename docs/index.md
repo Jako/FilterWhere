@@ -8,7 +8,7 @@ where property.
 ### Requirements
 
 * MODX Revolution 2.8+
-* PHP 7.2+
+* PHP 7.4+
 
 ### Features
 

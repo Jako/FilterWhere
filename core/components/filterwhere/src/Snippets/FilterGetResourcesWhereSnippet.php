@@ -50,9 +50,10 @@ class FilterGetResourcesWhereSnippet extends Snippet
         }
         $emptyRedirect = $this->getProperty('emptyRedirect');
         $toPlaceholder = $this->getProperty('toPlaceholder');
-        $fields = $this->getProperty('fields');
+        $fields = $this->getProperty('fields', []);
         $type = $this->getProperty('type');
 
+        $this->values = [];
         switch ($this->getProperty('varName')) {
             case 'GET':
                 $this->values = $_GET;
@@ -65,56 +66,54 @@ class FilterGetResourcesWhereSnippet extends Snippet
         }
 
         // URL parameter
-        $idx = 0;
         foreach ($fields as $key => $field) {
             $key = trim($key);
-            $field = explode('::', $field);
-            $value = $this->modx->getOption($key, $this->values, false);
-            $phValue = ($value) ? $this->stripTags($value) : '';
+            $field = array_pad(explode('::', $field), 3, '');
+            // Don't use $modx->getOption here, it falls back to the system settings
+            $value = array_key_exists($key, $this->values) ? $this->values[$key] : false;
+            if (is_array($value)) {
+                // Nested arrays in the request are ignored
+                $value = array_filter($value, 'is_scalar') ?: false;
+            }
+            $phValue = ($value !== false) ? $this->stripTags($value) : '';
+            $junction = $field[2];
             if ($type == 'having') {
                 $operator = $field[1] ?: '=';
-                $junction = (!empty($field[2])) ? $field[2] : '';
-                $junction = ($idx && !$junction) ? 'AND' : $junction;
             } else {
                 $operator = $field[1] ? ':' . $field[1] : ':=';
-                $junction = (!empty($field[2])) ? $field[2] . ':' : '';
             }
 
-            if (in_array($field[1], ['GEOCODE', 'DATERANGE'])) {
-                $subwhere = [];
-                $subjunction = '';
+            // The GEOCODE field contains the latitude and longitude field separated by ||
+            $subfields = ($field[1] == 'GEOCODE') ? [$field[0]] : explode(',', $field[0]);
+            $subwhere = [];
+            foreach ($subfields as $subfield) {
                 if ($type == 'having') {
-                    $this->setHaving($subwhere, $key, $field[0], $value, $phValue, $operator, $subjunction);
+                    $this->setHaving($subwhere, $key, $subfield, $value, $phValue, $operator, empty($subwhere) ? '' : 'OR');
                 } else {
-                    $this->setWhere($subwhere, $key, $field[0], $value, $phValue, $operator, $subjunction);
-                }
-                if (count($subwhere)) {
-                    $where[] = $subwhere[0];
-                }
-            } else {
-                $subfields = explode(',', $field[0]);
-                $subwhere = [];
-                $subjunction = '';
-                foreach ($subfields as $subfield) {
-                    if ($type == 'having') {
-                        $this->setHaving($subwhere, $key, $subfield, $value, $phValue, $operator, $subjunction);
-                        $subjunction = 'OR';
-                    } else {
-                        $this->setWhere($subwhere, $key, $subfield, $value, $phValue, $operator, $subjunction);
-                        $subjunction = 'OR:';
+                    $conditions = [];
+                    $this->setWhere($conditions, $key, $subfield, $value, $phValue, $operator);
+                    foreach (array_filter($conditions) as $condition) {
+                        $subwhere[] = empty($subwhere) ? $condition : $this->orCondition($condition, $subfield);
                     }
                 }
-                if (!empty($subwhere)) {
-                    if ($type == 'having') {
-                        if (count($subwhere) > 1) {
-                            $where[] = $junction . ' (' . implode(' ', $subwhere) . ')';
-                        } else {
-                            $where[] = $junction . ' ' . implode(' ', $subwhere);
-                        }
-                    } else {
-                        $where[] = $subwhere;
+            }
+
+            $subwhere = array_filter($subwhere);
+            if (!empty($subwhere)) {
+                if ($type == 'having') {
+                    // The first condition must not start with a junction
+                    $junction = empty($where) ? '' : ($junction ?: 'AND');
+                    $clause = trim(implode(' ', $subwhere));
+                    if (count($subwhere) > 1) {
+                        $clause = '(' . $clause . ')';
                     }
-                    $idx++;
+                    $where[] = trim($junction . ' ' . $clause);
+                } else {
+                    if (strtoupper($junction) == 'OR') {
+                        // xPDO only uses the junction of the first condition in a group, so it can't be nested deeper
+                        $subwhere = array_merge($this->orCondition($subwhere[0], $subfields[0]), array_slice($subwhere, 1));
+                    }
+                    $where[] = $subwhere;
                 }
             }
         }
@@ -178,7 +177,7 @@ class FilterGetResourcesWhereSnippet extends Snippet
                             return $this->modx->quote((string)$string);
                         }, $value)) . ")";
                     $this->modx->setPlaceholder($option . '_value', json_encode($phValue));
-                } else {
+                } elseif ($this->filterwhere->getOption('debug')) {
                     $this->modx->log(xPDO::LOG_LEVEL_ERROR, 'Operator can\'t be different than `=` or `IN` with an array value');
                 }
             } else {
@@ -258,8 +257,8 @@ class FilterGetResourcesWhereSnippet extends Snippet
             $format = $this->modx->getOption('dateformat', $this->getProperty('options'), 'Y-m-d H:i:s', true);
             $start = new DateTimeImmutable($value);
             $end = $start->modify('+1 day');
-            $start = ($format === 'unixtime') ? $start->getTimestamp() : $start->format($format);
-            $end = ($format === 'unixtime') ? $end->getTimestamp() : $end->format($format);
+            $start = ($format === 'unixtime') ? $start->getTimestamp() : $this->modx->quote($start->format($format));
+            $end = ($format === 'unixtime') ? $end->getTimestamp() : $this->modx->quote($end->format($format));
             $having = "$junction ($field >= $start AND $field < $end)";
         } catch (Exception $e) {
             $having = $junction . ' 0 = 1';
@@ -280,9 +279,9 @@ class FilterGetResourcesWhereSnippet extends Snippet
             $format = $this->modx->getOption('dateformat', $this->getProperty('options'), 'Y-m-d H:i:s', true);
             $daterange = array_map('trim', explode($separator, $value));
             $start = (!empty($daterange[0])) ? new DateTimeImmutable($daterange[0]) : null;
-            $end = (!empty($daterange[1])) ? new DateTimeImmutable($daterange[1]) : null;
-            $start = ($start) ? (($format === 'unixtime') ? $start->getTimestamp() : $start->format($format)) : $start;
-            $end = ($end) ? (($format === 'unixtime') ? $end->getTimestamp() : $end->format($format)) : $end;
+            $end = (!empty($daterange[1])) ? $this->getRangeEnd($daterange[1]) : null;
+            $start = ($start) ? (($format === 'unixtime') ? $start->getTimestamp() : $this->modx->quote($start->format($format))) : $start;
+            $end = ($end) ? (($format === 'unixtime') ? $end->getTimestamp() : $this->modx->quote($end->format($format))) : $end;
             if ($start && $end) {
                 $having = "$junction ($field >= $start AND $field < $end)";
             } elseif ($start) {
@@ -304,18 +303,18 @@ class FilterGetResourcesWhereSnippet extends Snippet
      * @param string $value
      * @return string
      */
-    private function havingTimerange(string $junction, string $field, string $value): array
+    private function havingTimerange(string $junction, string $field, string $value): string
     {
         try {
             $separator = $this->modx->getOption('timerangeseparator', $this->getProperty('options'), '-', true);
             $timerange = array_map('trim', explode($separator, $value));
-            $start = (!empty($timerange[0])) ? (int)$timerange[0] : false;
-            $end = (!empty($timerange[1])) ? (int)$timerange[1] : false;
-            if ($start && $end) {
-                $having = "$junction HOUR($field) >= $start AND HOUR($field) < $end";
-            } elseif ($start) {
+            $start = (isset($timerange[0]) && $timerange[0] !== '') ? (int)$timerange[0] : null;
+            $end = (isset($timerange[1]) && $timerange[1] !== '') ? (int)$timerange[1] : null;
+            if (!is_null($start) && !is_null($end)) {
+                $having = "$junction (HOUR($field) >= $start AND HOUR($field) < $end)";
+            } elseif (!is_null($start)) {
                 $having = "$junction HOUR($field) >= $start";
-            } elseif ($end) {
+            } elseif (!is_null($end)) {
                 $having = "$junction HOUR($field) < $end";
             } else {
                 $having = $junction . ' 0 = 1';
@@ -343,7 +342,7 @@ class FilterGetResourcesWhereSnippet extends Snippet
                 $locality = $location->first()->getCoordinates();
                 $latitude = number_format($locality->getLatitude(), 10, '.', '');
                 $longitude = number_format($locality->getLongitude(), 10, '.', '');
-                $having = $junction . " ROUND(3959 * acos(" .
+                $having = $junction . " ROUND(6371 * acos(" .
                     "cos(radians($latitude)) * " .
                     "cos(radians($locationFields[0])) * " .
                     "cos(radians($locationFields[1]) - radians($longitude)) + " .
@@ -376,6 +375,48 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
+     * Get the exclusive end of a date range
+     *
+     * An end date without a time is included in the range, so the range ends at
+     * the start of the following day.
+     *
+     * @param string $value
+     * @return DateTimeImmutable
+     * @throws Exception
+     */
+    private function getRangeEnd(string $value): DateTimeImmutable
+    {
+        $end = new DateTimeImmutable($value);
+        // date_parse can't be used, it reports a time for words like today or tomorrow
+        $hasTime = preg_match('/\d:\d\d|\d\s*[ap]\.?m|midnight|noon|^@/i', $value);
+        if (!$hasTime && $end->format('H:i:s') === '00:00:00') {
+            $end = $end->modify('+1 day');
+        }
+        return $end;
+    }
+
+    /**
+     * Add an OR junction to an xPDO condition
+     *
+     * A raw SQL condition can't have a junction in xPDO. It is prefixed with a
+     * condition on its own field that doesn't change the result.
+     *
+     * @param array $condition
+     * @param string $field
+     * @return array
+     */
+    private function orCondition(array $condition, string $field): array
+    {
+        $key = key($condition);
+        if (is_int($key)) {
+            $field = explode('||', $field)[0];
+            return array_merge(['OR:' . $field . ':IS NOT' => null], $condition);
+        }
+        $value = array_shift($condition);
+        return array_merge(['OR:' . $key => $value], $condition);
+    }
+
+    /**
      * Add a value to the where clause and set a filtered placeholder
      *
      * @param array $where
@@ -384,41 +425,40 @@ class FilterGetResourcesWhereSnippet extends Snippet
      * @param string|array $value
      * @param string|array|null $phValue
      * @param string $operator
-     * @param string $junction
      */
-    private function setWhere(array &$where, string $option, string $field, $value, $phValue = null, string $operator = ':=', string $junction = '')
+    private function setWhere(array &$where, string $option, string $field, $value, $phValue = null, string $operator = ':=')
     {
         $phValue = is_null($phValue) ? $value : $phValue;
         if ($value !== false && $value !== '') {
             if (is_array($value)) {
                 if ($operator == ':=' || $operator == ':IN') {
-                    $where[$junction . $field . ':IN'] = $value;
+                    $where[] = [$field . ':IN' => $value];
                     $this->modx->setPlaceholder($option . '_value', json_encode($phValue));
-                } else {
+                } elseif ($this->filterwhere->getOption('debug')) {
                     $this->modx->log(xPDO::LOG_LEVEL_ERROR, 'Operator can\'t be different than `=` or `IN` with an array value');
                 }
             } else {
                 switch ($operator) {
                     case ':LIKE':
-                        $where[] = $this->whereLike($junction, $field, $operator, $value);
+                        $where[] = $this->whereLike($field, $operator, $value);
                         break;
                     case ':RANGE':
-                        $where[] = $this->whereRange($junction, $field, $value);
+                        $where[] = $this->whereRange($field, $value);
                         break;
                     case ':DATE':
-                        $where[] = $this->whereDate($junction, $field, $value);
+                        $where[] = $this->whereDate($field, $value);
                         break;
                     case ':DATERANGE':
-                        $where[] = $this->whereDaterange($junction, $field, $value);
+                        $where[] = $this->whereDaterange($field, $value);
                         break;
                     case ':TIMERANGE':
-                        $where[] = $this->whereTimerange($junction, $field, $value);
+                        $where[] = $this->whereTimerange($field, $value);
                         break;
                     case ':GEOCODE':
-                        $where[] = $this->whereGeocode($junction, $field, $value);
+                        $where[] = $this->whereGeocode($field, $value);
                         break;
                     default:
-                        $where[] = $this->whereValue($junction, $field, $operator, $value);
+                        $where[] = $this->whereValue($field, $operator, $value);
                         break;
                 }
                 $this->modx->setPlaceholder($option . '_value', $phValue);
@@ -427,25 +467,23 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $operator
      * @param string $value
      * @return array
      */
-    private function whereLike(string $junction, string $field, string $operator, string $value): array
+    private function whereLike(string $field, string $operator, string $value): array
     {
         $value = str_replace(' ', '%', $value);
-        return [$junction . $field . $operator => '%' . $value . '%'];
+        return [$field . $operator => '%' . $value . '%'];
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $value
      * @return array
      */
-    private function whereRange(string $junction, string $field, string $value): array
+    private function whereRange(string $field, string $value): array
     {
         $separator = $this->modx->getOption('rangeseparator', $this->getProperty('options'), '-', true);
         $range = array_map('trim', explode($separator, $value));
@@ -453,13 +491,13 @@ class FilterGetResourcesWhereSnippet extends Snippet
         $end = (isset($range[1]) && $range[1] != '') ? intval($range[1]) : null;
         if (!is_null($start) && !is_null($end)) {
             $where = [
-                $junction . $field . ':>=' => $start,
+                $field . ':>=' => $start,
                 'AND:' . $field . ':<' => $end,
             ];
         } elseif (!is_null($start)) {
-            $where = [$junction . $field . ':>=' => $start];
+            $where = [$field . ':>=' => $start];
         } elseif (!is_null($end)) {
-            $where = [$junction . $field . ':<' => $end];
+            $where = [$field . ':<' => $end];
         } else {
             $where = ['0 = 1'];
         }
@@ -467,12 +505,11 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $value
      * @return array
      */
-    private function whereDate(string $junction, string $field, string $value): array
+    private function whereDate(string $field, string $value): array
     {
         try {
             $format = $this->modx->getOption('dateformat', $this->getProperty('options'), 'Y-m-d H:i:s', true);
@@ -481,7 +518,7 @@ class FilterGetResourcesWhereSnippet extends Snippet
             $start = ($format === 'unixtime') ? $start->getTimestamp() : $start->format($format);
             $end = ($format === 'unixtime') ? $end->getTimestamp() : $end->format($format);
             $where = [
-                $junction . $field . ':>=' => $start,
+                $field . ':>=' => $start,
                 $field . ':<' => $end
             ];
         } catch (Exception $e) {
@@ -491,33 +528,32 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $value
      * @return array
      */
-    private function whereDaterange(string $junction, string $field, string $value): array
+    private function whereDaterange(string $field, string $value): array
     {
         try {
             $separator = $this->modx->getOption('daterangeseparator', $this->getProperty('options'), '-', true);
             $format = $this->modx->getOption('dateformat', $this->getProperty('options'), 'Y-m-d H:i:s', true);
             $daterange = array_map('trim', explode($separator, $value));
             $start = (!empty($daterange[0])) ? new DateTimeImmutable($daterange[0]) : null;
-            $end = (!empty($daterange[1])) ? new DateTimeImmutable($daterange[1]) : null;
+            $end = (!empty($daterange[1])) ? $this->getRangeEnd($daterange[1]) : null;
             $start = ($start) ? (($format === 'unixtime') ? $start->getTimestamp() : $start->format($format)) : $start;
             $end = ($end) ? (($format === 'unixtime') ? $end->getTimestamp() : $end->format($format)) : $end;
             if ($start && $end) {
                 $where = [
-                    $junction . $field . ':>=' => $start,
+                    $field . ':>=' => $start,
                     'AND:' . $field . ':<' => $end,
                 ];
             } elseif ($start) {
                 $where = [
-                    $junction . $field . ':>=' => $start,
+                    $field . ':>=' => $start,
                 ];
             } elseif ($end) {
                 $where = [
-                    $junction . $field . ':<' => $end,
+                    $field . ':<' => $end,
                 ];
             } else {
                 $where = ['0 = 1'];
@@ -529,31 +565,23 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $value
      * @return array
      */
-    private function whereTimerange(string $junction, string $field, string $value): array
+    private function whereTimerange(string $field, string $value): array
     {
         try {
             $separator = $this->modx->getOption('timerangeseparator', $this->getProperty('options'), '-', true);
             $timerange = array_map('trim', explode($separator, $value));
-            $start = (!empty($timerange[0])) ? (int)$timerange[0] : false;
-            $end = (!empty($timerange[1])) ? (int)$timerange[1] : false;
-            if ($start && $end) {
-                $where = [
-                    rtrim($junction, ':') . ' HOUR(' . $field . ') >= ' . $start .
-                    ' AND HOUR(' . $field . ')' . ' < ' . $end
-                ];
-            } elseif ($start) {
-                $where = [
-                    rtrim($junction, ':') . ' HOUR(' . $field . ')' . ' >= ' . $start
-                ];
-            } elseif ($end) {
-                $where = [
-                    rtrim($junction, ':') . ' HOUR(' . $field . ')' . ' < ' => $end,
-                ];
+            $start = (isset($timerange[0]) && $timerange[0] !== '') ? (int)$timerange[0] : null;
+            $end = (isset($timerange[1]) && $timerange[1] !== '') ? (int)$timerange[1] : null;
+            if (!is_null($start) && !is_null($end)) {
+                $where = ['HOUR(' . $field . ') >= ' . $start . ' AND HOUR(' . $field . ') < ' . $end];
+            } elseif (!is_null($start)) {
+                $where = ['HOUR(' . $field . ') >= ' . $start];
+            } elseif (!is_null($end)) {
+                $where = ['HOUR(' . $field . ') < ' . $end];
             } else {
                 $where = ['0 = 1'];
             }
@@ -564,25 +592,24 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $value
      * @return array
      */
-    private function whereGeocode(string $junction, string $field, string $value): array
+    private function whereGeocode(string $field, string $value): array
     {
         $geolocation = new Geocode($this->modx);
         $distance = 0;
         try {
             $location = $geolocation->geocode($value);
-            $distance = intval($this->filterwhere->getOption('distance', $this->values, ''));
+            $distance = intval($this->filterwhere->getOption('distance', $this->values, $this->modx->getOption('distance', $this->getProperty('options'), '0', true)));
             $locationFields = explode('||', $field);
             if ($location && $distance && count($locationFields) > 1) {
                 $locality = $location->first()->getCoordinates();
                 $latitude = number_format($locality->getLatitude(), 10, '.', '');
                 $longitude = number_format($locality->getLongitude(), 10, '.', '');
                 $where = [
-                    rtrim($junction, ':') . " ROUND(3959 * acos(" .
+                    "ROUND(6371 * acos(" .
                     "cos(radians($latitude)) * " .
                     "cos(radians($locationFields[0])) * " .
                     "cos(radians($locationFields[1]) - radians($longitude)) + " .
@@ -602,15 +629,14 @@ class FilterGetResourcesWhereSnippet extends Snippet
     }
 
     /**
-     * @param string $junction
      * @param string $field
      * @param string $operator
      * @param string $value
      * @return array
      */
-    private function whereValue(string $junction, string $field, string $operator, string $value): array
+    private function whereValue(string $field, string $operator, string $value): array
     {
-        return [$junction . $field . $operator => $value];
+        return [$field . $operator => $value];
     }
 
     /**
@@ -620,7 +646,7 @@ class FilterGetResourcesWhereSnippet extends Snippet
     public function getAllowedVarName($value)
     {
         if (in_array(strtoupper($value), ['REQUEST', 'GET', 'POST'])) {
-            return $value;
+            return strtoupper($value);
         } else {
             return 'REQUEST';
         }

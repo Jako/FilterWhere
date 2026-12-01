@@ -71,7 +71,8 @@ There are some additional operators available with FilterWhere:
   string](https://www.php.net/manual/en/datetime.formats.php). The resulting 
   first two values will be used as the start and the end of a date range. The 
   start and end date can be formatted with the `dateformat` option or set to 
-  `unixtime`.
+  `unixtime`. An end date without a time is included in the range. An end with a
+  time is not included.
 
 - `TIMERANGE`: The requested value will be separated by a string referenced in
   the `timerangeseparator` option. The two parts are used as integer values. 
@@ -82,7 +83,7 @@ There are some additional operators available with FilterWhere:
   (the API Key has to be set in the system settings). The distance from the
   resulting value to the location given by two values in the resource (lat/lng
   separated by `||`) is calculated. This distance has to be smaller than the
-  requested `distance` value.
+  requested `distance` value in kilometers.
 
 ##### Operator Options
 
@@ -93,6 +94,12 @@ value in the `options` property:
 |--------------------|------------------------------------------------------------------------------------------------------|---------------|
 | daterangeseparator | The string, the requested value is separated with when the `DATERANGE` operator is used.             | `-`           |
 | dateformat         | The values in start and end date can be formatted with the `dateformat` option or set to `unixtime`. | `Y-m-d H:i:s` |
+| rangeseparator     | The string, the requested value is separated with when the `RANGE` operator is used.                 | `-`           |
+| timerangeseparator | The string, the requested value is separated with when the `TIMERANGE` operator is used.             | `-`           |
+| distance           | The distance in kilometers for the `GEOCODE` operator, if the request contains no `distance` value.  | -             |
+
+Dates in the ISO format (i.e. `2023-12-01`) contain a `-`. Set the
+`daterangeseparator` option to a different string for these dates, i.e. `" - "`.
 
 #### Examples
 
@@ -195,8 +202,10 @@ Create a form on a page and prepend it with a FilterGetResourcesWhere call:
 ```
 
 This form will filter a getResources snippet call showing resources with a max
-distance around the geocoded value, if the geocoded value is has a result and
-the distance is set. Otherwise, the result is empty.
+distance around the geocoded value, if the geocoded value has a result and the
+distance is set. If the geocoded value has no result, the result is empty. If the
+distance is not set in the request or the `options` property, the resources are
+not filtered by the distance.
 
 All forms use the following getResources snippet call.
 
@@ -218,7 +227,7 @@ The Snippet uses the following properties:
 | Property      | Description                                                                                                             | Default |
 |---------------|-------------------------------------------------------------------------------------------------------------------------|---------|
 | dirkey        | The name of a request key that is used to set the sort direction.                                                       | -       |
-| sortby        | JSON-encoded xPDO sortby clause to sort the resources. This sorting is used before the sorting of the request is added. | -       |
+| sortby        | JSON-encoded xPDO sortby clause to sort the resources. This sorting is used before the sorting of the request is added, and alone if the request has no sort field. | -       |
 | sortkey       | The name of a request key that is used to set the sort field.                                                           | -       |
 | toPlaceholder | If set, the snippet result will be assigned to this placeholder instead of outputting it directly.                      | -       |
 | varName       | Name of the superglobal variable that is searched for the sortby values.                                                | REQUEST |
